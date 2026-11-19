@@ -1,0 +1,128 @@
+# Hardware inventory for the RFF dataset collection (Track C, milestone C1).
+# Source of truth for stable unit ids. Never renumber a unit once captures exist.
+# Fields marked TBD are filled from uhd_find_devices / uhd_usrp_probe.
+
+recorded: 2026-11-16
+
+units:
+  # unit_id is the physical sticker on the box (mapping given by Patrick, 2026-11-16).
+  - serial: "31E9D76"
+    unit_id: U1
+    model: USRP-2901
+    part_number: 156229B-11L
+    label_branding: new_ni_logo
+    uhd_product: B210        # uhd_find_devices name: NI2901, product id 30740
+    hw_revision: 4           # mboard revision from uhd_usrp_probe, 2026-11-16
+    fpga_version: "16.0"
+    fw_version: "8.0"
+    gpsdo: none
+    notes: Used in David Griessmann's TwoRadioTest flowgraphs.
+  - serial: "3439374"
+    unit_id: U4
+    model: USRP-2901
+    part_number: 156229C-11L   # differs from the other three at NI level; see brief §3
+    label_branding: new_ni_logo
+    uhd_product: B210        # probe identical to U1 apart from serial
+    hw_revision: 4           # same B210 board revision as U1-U3
+    fpga_version: "16.0"
+    fw_version: "8.0"
+    gpsdo: none
+    notes: Used in David Griessmann's TwoRadioTest flowgraphs.
+  - serial: "3166B2C"
+    unit_id: U3
+    model: USRP-2901
+    part_number: 156229B-11L
+    label_branding: national_instruments
+    uhd_product: B210        # probe identical to U1 apart from serial
+    hw_revision: 4
+    fpga_version: "16.0"
+    fw_version: "8.0"
+    gpsdo: none
+  - serial: "316407F"
+    unit_id: U2
+    model: USRP-2901
+    part_number: 156229B-11L
+    label_branding: national_instruments
+    uhd_product: B210        # probe identical to U1 apart from serial
+    hw_revision: 4
+    fpga_version: "16.0"
+    fw_version: "8.0"
+    gpsdo: none
+
+# Panel layout, identical on all four units.
+# NI port names vs. UHD names: RF0 = channel 0 (subdev A:A), RF1 = channel 1 (A:B); verify in probe.
+ports:
+  front:
+    - {ni_name: "RF0 TX1 RX1", uhd_channel: 0, uhd_antenna: "TX/RX"}
+    - {ni_name: "RF0 RX2",     uhd_channel: 0, uhd_antenna: "RX2"}
+    - {ni_name: "RF1 RX2",     uhd_channel: 1, uhd_antenna: "RX2"}
+    - {ni_name: "RF1 TX1 RX1", uhd_channel: 1, uhd_antenna: "TX/RX"}
+  rear: ["REF IN (SMA, +15 dBm max)", "USB 3.0 Type-B", "PPS IN (SMA, 5 V max)", "PWR (6 V DC, 1 A max)"]
+  ratings: {tx_output_max_dbm: 20, rx_input_max_dbm: -15, impedance_ohm: 50}
+
+sensors:   # from uhd_usrp_probe on U1; assumed identical on all units (B210)
+  mboard: [ref_locked]
+  rx_per_channel: [temp, rssi, lo_locked]   # temp = AD9361 die temp (E1); rssi may help item 9
+  tx_per_channel: [temp, lo_locked]
+  clock_sources: [internal, external, gpsdo]
+  time_sources: [none, internal, external, gpsdo]
+  rx_gain_db: [0, 76, 1.0]      # single element "PGA"
+  tx_gain_db: [0, 89.75, 0.25]
+  analog_bandwidth_hz: [200e3, 56e6]
+
+# Host throughput, receive only (tools/rx_overflow_test.py), 2026-11-16.
+# Host: Patrick's Mac, one USB-C -> USB-B adapter (one unit at a time), radioconda UHD 4.8.0, wire sc16.
+# Power made no difference (tested USB-bus and 5.9 V supply).
+host_benchmarks:
+  - unit: U1
+    finding: >
+      Default UHD buffers overflow sporadically at ANY rate (even 1 ch @ 8 MS/s), at random
+      stream times: host stalls of a few ms exceed the small default buffer. Not a bandwidth limit.
+    fix: "num_recv_frames=1024,recv_frame_size=16360 in device args"
+    results_with_fix:
+      - {channels: 1, rate_msps: 25, seconds: 60, overflows: 0}
+      - {channels: 1, rate_msps: 40, seconds: 20, overflows: 0}
+      - {channels: 1, rate_msps: 50, seconds: 20, overflows: 0}
+      - {channels: 2, rate_msps: 16, seconds: 60, overflows: 0}
+      - {channels: 2, rate_msps: 25, seconds: 60, overflows: 0, runs: 2}   # 512 frames: 1 overflow in 60 s
+    not_yet_tested: [writing to disk while streaming, multiple units at once, TX]
+  - unit: U2
+    fix: "num_recv_frames=1024,recv_frame_size=16360 in device args"
+    results_with_fix:
+      - {channels: 1, rate_msps: 25, seconds: 30, overflows: 0}
+      - {channels: 2, rate_msps: 25, seconds: 60, overflows: 0}
+    notes: "PWR LED stays dark until the FPGA image loads (first UHD session); normal."
+  - unit: U3
+    fix: "num_recv_frames=1024,recv_frame_size=16360 in device args"
+    results_with_fix:
+      - {channels: 1, rate_msps: 25, seconds: 30, overflows: 0}
+      - {channels: 2, rate_msps: 25, seconds: 60, overflows: 0}
+  - unit: U4
+    fix: "num_recv_frames=1024,recv_frame_size=16360 in device args"
+    results_with_fix:
+      - {channels: 1, rate_msps: 25, seconds: 30, overflows: 0}
+      - {channels: 2, rate_msps: 25, seconds: 60, overflows: 0}
+
+host_disk:
+  sustained_write_mib_s: 2345
+  free_gib: 105    # ~9 min of 2 ch x 25 MS/s sc16 (200 MB/s); bulk storage needed
+
+lo_pairs:
+  # Both channels on a unit share one LO / reference. One pair per unit.
+  rule: "lo_pair_id = unit_id; channels 0 and 1 of a unit share it"
+
+bench_equipment:
+  power_supplies:
+    - {rating: "5.9 V, 4 A", qty: 2, use: ok}
+    - {rating: "5 V, 1 A",   qty: 1, use: "do not use (under-voltage)"}
+  usb_cables:
+    - {type: "USB 3", qty: 3}
+    - {type: "USB 2", qty: 1, use: "probing only; limits throughput"}
+  sma_cables: {qty: 2}
+  attenuators:
+    - {value_db: 30, type: fixed, power_rating_w: 1, range: "DC-6 GHz", qty: 1}
+  antennas:
+    - {model: VERT2450, qty: 4}
+    - {model: VERT900,  qty: 6}
+    - {model: SMA703,   qty: 4, notes: "tri-band; highest band ~1.2 GHz per datasheet lookup, NOT usable at 2.4 GHz"}
+  missing: [splitter, 50_ohm_terminators, 10mhz_pps_distribution]
