@@ -6,3 +6,5 @@ __pycache__
 !**/[Rr][Ee][Aa][Dd][Mm][Ee].md
 
 .DS_Store
+.vscode
+examples
