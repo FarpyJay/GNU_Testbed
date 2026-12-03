@@ -118,11 +118,121 @@ bench_equipment:
   usb_cables:
     - {type: "USB 3", qty: 3}
     - {type: "USB 2", qty: 1, use: "probing only; limits throughput"}
-  sma_cables: {qty: 2}
+  sma_cables:
+    - {impedance_ohm: 50, qty: 2, use: "conducted RF paths"}            # confirmed 50 ohm 2026-12-02
+    - {impedance_ohm: "not 50", qty: 5, lengths: "3x 6 ft, 2x 0.5 ft", use: "NOT in RF capture paths; OK for 10 MHz / PPS"}
   attenuators:
     - {value_db: 30, type: fixed, power_rating_w: 1, range: "DC-6 GHz", qty: 1}
+  sma_splitters:   # 2026-12-02
+    - {form: "1 male -> 2 female", qty: 4, kind: tee, notes: "confirmed tees 2026-12-02: no isolation, 25 ohm junction; 10 MHz / PPS only, never RF capture paths"}
+  bnc_splitters:
+    - {form: "1 male -> 2 female", qty: 2}
+    - {form: "1 female -> 2 female", qty: 2}
+  adapters:
+    - {form: "SMA female -> BNC male", qty: 4}
+  test_equipment:
+    - {type: oscilloscope, qty: several, connectors: BNC}
+    - {type: function_generator, qty: several, connectors: BNC, candidate_use: "10 MHz reference / PPS (check level: REF IN +15 dBm max, PPS IN 5 V max)"}
+  bnc_cables: {qty: plenty}
   antennas:
     - {model: VERT2450, qty: 4}
     - {model: VERT900,  qty: 6}
     - {model: SMA703,   qty: 4, notes: "tri-band; highest band ~1.2 GHz per datasheet lookup, NOT usable at 2.4 GHz"}
-  missing: [splitter, 50_ohm_terminators, 10mhz_pps_distribution]
+  missing:   # shopping list, 2026-12-02
+    - {item: "50 ohm SMA male terminator, DC-6 GHz, >=1 W", qty: "16 (+4 spares)", needed_for: C7, why: "every port cabled or capped; caps all 8 RX inputs for noise-reference captures"}
+    - {item: "8-way RF power divider, SMA, covering 2.4-2.5 GHz", qty: 1, needed_for: C7, why: "1 TX -> 6 RX channels; 2 unused outputs capped"}
+    - {item: "30 dB SMA attenuator, same model as the one on hand", qty: 6, needed_for: C7, why: "one per divider leg: >=40 dB per path, and isolates receivers from each other"}
+    - {item: "VERT2450 antenna", qty: "4 (+2 spares)", needed_for: "over-the-air phase", why: "2 per unit (TX/RX ch0 + RX2 ch1) = 8"}
+    - {item: "10 MHz / PPS distribution", qty: 1, needed_for: "shared-clock experiment", why: "function generator + BNC tees is the candidate; check level at each unit"}
+
+# Capture hosts (2026-12-02). Patrick's Mac is described under host_benchmarks.
+hosts:
+  - {type: Dell Optiplex, qty: 6, ram_gb: 8, storage: "500 GB HDD", usb3_ports: 4, os: "Linux after re-imaging", status: approved, pending: re-imaging}
+  - {type: "ASUS laptop (~2017)", qty: 1, storage: SSD, usb3_ports: 2, ethernet: 1GbE, status: candidate}
+
+# C4 lab checks with rffds.radio (tools/c4_lab.py), receive only, 2026-12-02.
+# U1 on Patrick's Mac through the USB-C -> 2x USB-B splitter. 2.45 GHz, 5 MS/s, RX2, gain 30, corrections on.
+c4_receive_checks:
+  unit: U1
+  probe:
+    readback: "rate, freq, gain read back as set; analog bandwidth 56 MHz (UHD default; radio.py does not set it)"
+    sc16_into_uint32: works          # both channels ok=True, 0 overflows, errors []
+    level_dbfs: {ch0: -64.7, ch1: -64.5}
+    dc_dbfs: {ch0: -118.1, ch1: -119.6}
+    rssi_sensor: {ch0: -50.25, ch1: -82.75}   # 32 dB apart while dBFS levels match: not usable as a level measure (open)
+  gain_sweep: {gain_db: [0, 76], noise_dbfs: [-72.5, -37.6], readback: "equals commanded"}
+  corrections:     # gain 30, 0.1 s captures, channel 0
+    - {dc_track: true,  iq_track: true,  level_dbfs: -65.1, dc_dbfs: -130.6}
+    - {dc_track: true,  iq_track: false, level_dbfs: -65.0, dc_dbfs: -128.4}
+    - {dc_track: false, iq_track: true,  level_dbfs: -39.1, dc_dbfs: -39.3}
+    - {dc_track: false, iq_track: false, level_dbfs: -40.6, dc_dbfs: -40.8}
+  settings_tree: "rx_frontends A and B: dc_offset/enable True, iq_balance/enable True, agc/enable False, agc/mode slow (defaults, readable)"
+  disk: {channels: 1, rate_msps: 5, seconds: 30, mb: 600, overflows: 0, note: "real-time rate only (20 MB/s); headroom not measured"}
+
+# C4 lab checks, transmit, 2026-12-02. U1 loopback: ch0 TX/RX -> 30 dB pad -> ch1 RX2, 5 MS/s, 2.45 GHz.
+c4_transmit_checks:
+  unit: U1
+  timing: >
+    First run missed every burst: streamers were created on first use (~0.15 s on the B210), after the
+    burst time was chosen, so RX started 138 ms late. Fixed (streamers made at open; RX and TX timed from
+    one start). Second run: burst lands 49958 samples into the capture vs 50000 requested: the first RX
+    sample is stamped 42 samples (8.4 us) after the requested start.
+  loopback_tx30_rx30: "TX ok (burst_ack), RX ok, bursts not detected: signal ~6 dB below noise (full band)"
+  txpower_rx30:   # payload level, dBFS; not detected below TX gain 40
+    - {tx_gain: 40, measured: -59.8, noise_removed: -61.4}
+    - {tx_gain: 45, measured: -55.7, noise_removed: -56.2}
+    - {tx_gain: 50, measured: -50.9, noise_removed: -51.1}
+  tx_slope_db_per_db: 1.03     # noise removed (raw fit 0.90); the safety cap's 1.0 assumption holds
+  agc:
+    gain_readable: false       # get_rx_gain and tree rx_frontends/B/gains/PGA/value stay 0.0 with AGC on
+    agc_state_readable: true   # tree rx_frontends/B/gain/agc/enable True, agc/mode slow
+    rx_level_vs_tx_gain: {0: -38.2, 10: -37.9, 20: -35.8, 30: -28.8, 40: -19.4, 50: -14.2}   # whole capture, dBFS
+    notes: >
+      With no usable signal the level (-38.2) equals the manual-gain noise floor at 76 dB (-37.6): AGC sits at
+      maximum gain. Level then rises 1:1 and compresses above TX 40. AGC gain must be estimated (brief 5.2).
+  rssi: "constant -111.5 with AGC on: snapshot reads sensors after the stream stops, when only noise is present"
+  loopback_tx45_rx50:
+    result: "3/3 bursts found, 0/512 symbol errors each, TX burst_ack, RX ok"
+    latency_samples: 68        # found - scheduled, identical for all 3 bursts: TX->RX pipeline 13.6 us at 5 MS/s
+    cfo_hz: [-12.2, 6.6, 9.7]  # shared reference on one board: ~0, estimator scatter
+    evm_pct: [14.5, 14.0, 14.1]  # noise alone predicts ~3%; see open question
+    peak_dbfs: -30.4
+  txpower_rx50:   # signal_dBFS with noise removed; noise -58.5 dBFS
+    tx_gain:    [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50]
+    signal:     [-75.1, -76.0, -69.9, -66.1, -60.5, -55.7, -50.5, -45.5, -40.5, -35.5, -30.4]
+    snr_db:     [-16.6, -17.4, -11.3, -7.5, -2.0, 2.9, 8.1, 13.1, 17.6, 23.1, 28.2]
+    slope_db_per_db: 1.01      # SNR >= 10 dB points; 5 dB steps hold from TX 15 up
+  loopback_evm_breakdown:   # tools/loopback_report.py on data/c4/loopback_31E9D76_20261202_192811.npz
+    evm_pct_steps: {lab_tool: 15.3, best_timing: 11.1, plus_dc: 10.0, plus_image: 6.8, plus_both: 4.9, noise_only_expected: 3.3}
+    sub_sample_delay: 0.30      # all 3 bursts: total TX->RX latency 68.3 samples
+    iq_image_db: -21.4          # rel. signal, all 3 bursts; TX + RX combined in a loopback
+    dc_db: [-26.1, -26.4, -30.3]  # rel. signal, only while TX is on (TX idle: -102 dBFS); falls across the train
+    control: "fake-radio capture through the same report: image/DC below -56 dB, EVM 2.0% at every step"
+  all_units_loopback:   # 2026-12-02, same settings as U1 (TX 45, RX 50, 30 dB pad, 5 MS/s); tools/loopback_report.py
+    latency_samples: 68.3        # every burst on every unit: whole 68 + best sub-sample delay 0.30
+    per_unit:                    # image and DC relative to signal; EVM after timing + both fits
+      U1: {iq_image_db: -21.4, dc_db: [-26.1, -26.4, -30.3], evm_resid_pct: 4.9, cfo_hz: [-7.4, 8.8, 2.9]}
+      U2: {iq_image_db: -26.8, dc_db: [-25.1, -27.1, -28.7], evm_resid_pct: 5.1, cfo_hz: [-12.5, -10.2, -1.5]}
+      U3: {iq_image_db: -27.9, dc_db: [-22.7, -24.1, -28.2], evm_resid_pct: 5.1, cfo_hz: [-4.0, 0.0, 19.3]}
+      U4: {iq_image_db: -38.0, dc_db: [-27.5, -25.7, -26.1], evm_resid_pct: 4.5, cfo_hz: [-7.3, 4.7, 1.0]}
+    notes: >
+      IQ image is stable within a unit (+-0.3 dB over 3 bursts) and differs between units; U4 (the only
+      156229C part) is 10 dB cleaner than the rest. Loopback mixes each unit's TX and RX. DC falls across the
+      train on U1-U3: consistent with RX DC tracking removing TX LO leakage when TX and RX share a centre.
+  disk_headroom_mac: {unit: U1, channels: 2, rate_msps: 25, mb_s: 199, overflows: 0, link: "USB 3 (SuperSpeed) via USB-C splitter"}
+
+# C4 step 16, several units at once (tools/c4_lab.py multi), 2026-12-02. Receive only, one process per unit.
+# Host: Patrick's Mac. U1 + U4 on one USB-C -> 2x USB-A (USB 3) splitter: both share ONE USB 3 link.
+multi_unit_benchmarks:
+  - host: patrick_mac
+    units: [U1, U4]
+    link: "shared USB 3 link via splitter"
+    open_rule: "open units one at a time: UHD's B200 search briefly claims every B2xx (libusb_claim_interface race)"
+    results:
+      - {channels_per_unit: 2, rate_msps: 25, total_mb_s: 400, disk: true,  seconds: 30, overflows_per_unit: [1532, 1488]}
+      - {channels_per_unit: 2, rate_msps: 25, total_mb_s: 400, disk: false, seconds: 15, overflows_per_unit: [784, 772]}
+      - {channels_per_unit: 1, rate_msps: 25, total_mb_s: 200, disk: false, seconds: 15, overflows_per_unit: [0, 0]}
+      - {channels_per_unit: 2, rate_msps: 16, total_mb_s: 256, disk: false, seconds: 15, overflows_per_unit: [0, 0]}
+      - {channels_per_unit: 2, rate_msps: 20, total_mb_s: 320, disk: false, seconds: 15, overflows_per_unit: [0, 0]}
+      - {channels_per_unit: 2, rate_msps: 20, total_mb_s: 320, disk: true,  seconds: 30, overflows_per_unit: [0, 0]}
+    finding: "the shared USB link tops out between 320 and 400 MB/s; disk is not the limit (same overflow rate without it)"
