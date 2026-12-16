@@ -138,12 +138,12 @@ bench_equipment:
     - {model: VERT2450, qty: 4}
     - {model: VERT900,  qty: 6}
     - {model: SMA703,   qty: 4, notes: "tri-band; highest band ~1.2 GHz per datasheet lookup, NOT usable at 2.4 GHz"}
-  missing:   # shopping list, 2026-12-02
-    - {item: "50 ohm SMA male terminator, DC-6 GHz, >=1 W", qty: "16 (+4 spares)", needed_for: C7, why: "every port cabled or capped; caps all 8 RX inputs for noise-reference captures"}
-    - {item: "8-way RF power divider, SMA, covering 2.4-2.5 GHz", qty: 1, needed_for: C7, why: "1 TX -> 6 RX channels; 2 unused outputs capped"}
-    - {item: "30 dB SMA attenuator, same model as the one on hand", qty: 6, needed_for: C7, why: "one per divider leg: >=40 dB per path, and isolates receivers from each other"}
-    - {item: "VERT2450 antenna", qty: "4 (+2 spares)", needed_for: "over-the-air phase", why: "2 per unit (TX/RX ch0 + RX2 ch1) = 8"}
+  missing:   # shopping list, revised 2026-12-10 for budget (brief 4.2, 8, decision 15)
+    - {item: "50 ohm SMA male terminator, DC-6 GHz, >=1 W", qty: "12 (+2-4 spares)", needed_for: C7, why: "3 unused ports per unit (only ch0 TX/RX is used) x 4 units"}
+    - {item: "30 dB SMA attenuator, same model as the one on hand", qty: 1, needed_for: C7, why: "two in series = 60 dB per link: TX-gain cap 84.75 dB"}
+    - {item: "OPTIONAL 2-way Wilkinson power divider, SMA, 2.4-2.5 GHz, isolation >=20 dB", qty: 1, cost: "~$90", why: "two receivers on the same burst, no channel; then 3 pads total (buy 2) and 1 more 50 ohm cable"}
     - {item: "10 MHz / PPS distribution", qty: 1, needed_for: "shared-clock experiment", why: "function generator + BNC tees is the candidate; check level at each unit"}
+  dropped_2026_12_10: ["8-way power divider (~$600)", "4-6 more VERT2450 antennas: one per unit is enough with the ch0 TX/RX port rule"]
 
 # Capture hosts (2026-12-02). Patrick's Mac is described under host_benchmarks.
 hosts:
