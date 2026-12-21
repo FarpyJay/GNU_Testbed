@@ -18,7 +18,9 @@ import argparse
 import json
 import multiprocessing as mp
 import os
+import queue
 import re
+import shutil
 import tempfile
 import time
 
@@ -45,6 +47,39 @@ def loopback_cfg(args, **extra):
     # RX gain only scales the digital level; the power reaching the RX port is set by TX gain alone.
     return dict(rx_channels=(1,), tx_channels=(0,), link_type="conducted", attenuation_db=args.atten,
                 rx_gain=args.rx_gain, **extra)
+
+
+NETWORK_FS = ("nfs", "nfs4", "cifs", "smb3", "smbfs", "afs", "9p", "ceph", "glusterfs", "lustre", "gpfs", "beegfs")
+RAM_FS = ("tmpfs", "ramfs")
+
+
+def where(path, mounts="/proc/mounts"):
+    """(filesystem type, warning or None) for the folder captures will be written to. Linux only."""
+    path = os.path.realpath(path or tempfile.gettempdir())
+    try:
+        with open(mounts) as f:
+            entries = [line.split()[1:3] for line in f]
+    except OSError:
+        return "unknown", None                       # not Linux (the Mac has no /proc/mounts)
+    unescape = lambda m: re.sub(r"\\([0-7]{3})", lambda o: chr(int(o.group(1), 8)), m)
+    best, fstype = "", "unknown"
+    for mnt, typ in entries:
+        mnt = unescape(mnt)
+        if (path == mnt or path.startswith(mnt.rstrip("/") + "/")) and len(mnt) > len(best):
+            best, fstype = mnt, typ
+    if fstype in NETWORK_FS or fstype.startswith("fuse"):
+        return fstype, f"{path} is on a NETWORK share ({fstype}), not this machine's drive"
+    if fstype in RAM_FS:
+        return fstype, f"{path} is in RAM ({fstype}); large captures will fill the memory"
+    return fstype, None
+
+
+def report_where(path):
+    fstype, warning = where(path)
+    free = shutil.disk_usage(path or tempfile.gettempdir()).free / 1e9
+    print(f"writing to {path or tempfile.gettempdir()} ({fstype}, {free:.0f} GB free)")
+    if warning:
+        print(f"  WARNING: {warning}. Use --dir on a local drive for disk speed results.")
 
 
 def tree_values(usrp, pattern):
@@ -117,6 +152,7 @@ def corrections(args):
 
 def disk(args):
     n = int(args.rate * args.seconds)
+    report_where(args.dir)
     fd, path = tempfile.mkstemp(suffix=".ci16", dir=args.dir)
     with open_radio(args, rx_channels=(0, 1) if args.two else (0,)) as r, os.fdopen(fd, "wb") as f:
         t0 = time.monotonic()
@@ -240,7 +276,8 @@ def _stream_one(args, serial, open_lock, barrier, results):
             write = (lambda chunk: None) if args.discard else (lambda chunk: f.write(chunk.tobytes()))
             cap = r.capture(n, start_in=0.5, sink=write)
             dt = time.monotonic() - t0
-        results.put(dict(serial=serial, ok=cap.ok, overflows=cap.overflows, gaps=cap.gaps[:5], errors=cap.errors,
+        results.put(dict(serial=serial, ok=cap.ok, overflows=cap.overflows, errors=cap.errors,
+                         gaps_s=[round(g / args.rate, 1) for g in cap.gaps[:8]],
                          mb=n * len(cap.channels) * 4 / 1e6, seconds=dt))
     except BaseException as e:                       # noqa: BLE001 - reported by the parent
         results.put(dict(serial=serial, error=repr(e)))
@@ -252,25 +289,40 @@ def _stream_one(args, serial, open_lock, barrier, results):
 
 def multi(args):
     """One process per unit, so the units never share a Python interpreter (or its GIL)."""
+    if not args.discard:
+        report_where(args.dir)
     ctx = mp.get_context("spawn")
     open_lock, barrier, results = ctx.Lock(), ctx.Barrier(len(args.serials)), ctx.Queue()
     procs = [ctx.Process(target=_stream_one, args=(args, s, open_lock, barrier, results)) for s in args.serials]
     for proc in procs:
         proc.start()
-    rows = [results.get(timeout=args.seconds + 120) for _ in procs]
+    # No fixed timeout: a slow disk can take far longer than --seconds. Wait while any unit is running.
+    rows = {}
+    while len(rows) < len(procs):
+        try:
+            r = results.get(timeout=5)
+            rows[r["serial"]] = r
+        except queue.Empty:
+            if not any(proc.is_alive() for proc in procs) and results.empty():
+                break                                    # a unit died without reporting
     for proc in procs:
         proc.join()
     ch = 2 if args.two else 1
     print(f"{len(procs)} units x {ch} ch @ {args.rate / 1e6:g} MS/s for {args.seconds:g} s, "
           f"{'discarding' if args.discard else 'writing to disk'}")
-    for r in sorted(rows, key=lambda r: r["serial"]):
-        if "error" in r:
-            print(f"  {r['serial']}: FAILED {r['error']}")
+    for s in sorted(args.serials):
+        r = rows.get(s)
+        if r is None:
+            print(f"  {s}: FAILED, its process exited without a report")
+        elif "error" in r:
+            print(f"  {s}: FAILED {r['error']}")
         else:
-            print(f"  {r['serial']} ({radio.unit_id(r['serial'])}): ok={r['ok']} overflows={r['overflows']} "
-                  f"gaps={r['gaps']} errors={r['errors']}  {r['mb']:.0f} MB in {r['seconds']:.1f} s")
-    total = sum(r.get("mb", 0) for r in rows)
-    print(f"total {total:.0f} MB = {total / args.seconds:.0f} MB/s sustained across all units")
+            # A capture stops after n samples ARRIVE; samples lost in overflows don't count, so a run that
+            # loses data takes longer than --seconds. The extra time is roughly how much was lost.
+            print(f"  {s} ({radio.unit_id(s)}): ok={r['ok']} overflows={r['overflows']} errors={r['errors']}\n"
+                  f"      {r['mb']:.0f} MB in {r['seconds']:.1f} s = {r['mb'] / r['seconds']:.0f} MB/s "
+                  f"(needed {r['mb'] / args.seconds:.0f}), about {max(r['seconds'] - args.seconds - 0.6, 0):.0f} s "
+                  f"of data lost; overflows at {r['gaps_s']} s into the data")
 
 
 def main():
